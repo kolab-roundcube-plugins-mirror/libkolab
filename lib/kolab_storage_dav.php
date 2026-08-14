@@ -262,6 +262,8 @@ class kolab_storage_dav
                 }
             }
 
+            self::$last_error = $this->folder_error_label(false);
+
             return false;
         }
 
@@ -271,6 +273,7 @@ class kolab_storage_dav
         $home  = $this->dav->getHome($type);
 
         if ($home === null) {
+            self::$last_error = $this->folder_error_label(true);
             return false;
         }
 
@@ -283,7 +286,30 @@ class kolab_storage_dav
             return self::folder_id($this->dav->url, $location);
         }
 
+        self::$last_error = $this->folder_error_label(true);
+
         return false;
+    }
+
+    /**
+     * Pick a label describing why the last folder request failed.
+     *
+     * Servers that keep their calendar set fixed (Yandex 360 for one) answer
+     * MKCALENDAR with 403/405, which is a permanent "not supported here" and not
+     * something the user can retry their way out of - say so instead of reporting
+     * a generic save failure.
+     *
+     * @param bool $create Whether the request was creating a folder
+     *
+     * @return string Localization key of the message to show
+     */
+    protected function folder_error_label($create)
+    {
+        if (in_array($this->dav->lastStatus, [403, 405, 501])) {
+            return $create ? 'foldercreatenotsupported' : 'folderupdatenotsupported';
+        }
+
+        return 'foldersaveerror';
     }
 
     /**

@@ -216,10 +216,13 @@ class kolab_storage_dav_cache extends kolab_storage_cache
             }
         }
 
-        // Remove deleted objects
-        $old_index = array_filter($old_index);
+        // Remove deleted objects. Entries still present in the DAV index were set to
+        // null above, so anything left over is gone from the server. Compare against
+        // null explicitly - an object may legitimately have an empty ETag.
+        $old_index = array_filter($old_index, function ($etag) { return $etag !== null; });
         if (!empty($old_index)) {
-            $quoted_uids = implode(',', array_map([$this->db, 'quote'], $old_index));
+            // the UIDs are the keys of the index, the values are ETags
+            $quoted_uids = implode(',', array_map([$this->db, 'quote'], array_keys($old_index)));
             $this->db->query(
                 "DELETE FROM `{$this->cache_table}` WHERE `folder_id` = ? AND `uid` IN ($quoted_uids)",
                 $this->folder_id
@@ -324,6 +327,23 @@ class kolab_storage_dav_cache extends kolab_storage_cache
     }
 
     /**
+     * Normalize an object ETag for storage.
+     *
+     * Not every server returns an ETag on PUT (Yandex, Cyrus and others), while the
+     * cache tables declare the column NOT NULL - which PostgreSQL enforces. Store an
+     * empty string instead: it never matches the ETag the server reports in the next
+     * index listing, so the object is simply refetched on the following sync.
+     *
+     * @param string|null $etag ETag as returned by the server
+     *
+     * @return string ETag safe to write to the cache table
+     */
+    protected static function clean_etag($etag)
+    {
+        return rcube_charset::clean((string) $etag);
+    }
+
+    /**
      * Insert (or update) a cache entry
      *
      * @param mixed  $object Hash array with object properties to save or false to delete the cache entry
@@ -338,7 +358,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
             $sql_data              = $this->_serialize($object);
             $sql_data['folder_id'] = $this->folder_id;
             $sql_data['uid']       = rcube_charset::clean($object['uid']);
-            $sql_data['etag']      = rcube_charset::clean($object['etag']);
+            $sql_data['etag']      = self::clean_etag($object['etag'] ?? null);
 
             $args = [];
             $cols = ['folder_id', 'uid', 'etag', 'changed', 'data', 'tags', 'words'];
@@ -519,7 +539,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
                 $params = [
                     $this->folder_id,
                     rcube_charset::clean($object['uid']),
-                    rcube_charset::clean($object['etag']),
+                    self::clean_etag($object['etag'] ?? null),
                     $sql_data['changed'],
                     $sql_data['data'],
                     $sql_data['tags'],
@@ -552,7 +572,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
             $values = [
                 $this->db->quote($this->folder_id),
                 $this->db->quote(rcube_charset::clean($object['uid'])),
-                $this->db->quote(rcube_charset::clean($object['etag'])),
+                $this->db->quote(self::clean_etag($object['etag'] ?? null)),
                 !empty($sql_data['created']) ? $this->db->quote($sql_data['created']) : $this->db->now(),
                 $this->db->quote($sql_data['changed']),
                 $this->db->quote($sql_data['data']),

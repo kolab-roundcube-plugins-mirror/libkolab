@@ -40,7 +40,13 @@ class kolab_dav_client
     public const SHARING_OWNER = 'shared-owner';
     public const SHARING_NOT_SHARED = 'not-shared';
 
+    /** Name of the user preference holding the (encrypted) per-user DAV password */
+    public const PASSWORD_PREF = 'calendar_caldav_password';
+
     public $url;
+
+    /** @var int HTTP status of the last response, 0 when the request did not complete */
+    public $lastStatus = 0;
 
     protected $user;
     protected $password;
@@ -50,25 +56,126 @@ class kolab_dav_client
 
     /**
      * Object constructor
+     *
+     * @param string      $url      DAV server location
+     * @param string|null $user     Username to authenticate with. Resolved from
+     *                              the configuration/session when not specified.
+     * @param string|null $password Password to authenticate with. Resolved from
+     *                              the user preferences/configuration/session when
+     *                              not specified.
      */
-    public function __construct($url)
+    public function __construct($url, $user = null, $password = null)
     {
         $this->rc = rcube::get_instance();
 
         $parsedUrl = parse_url($url);
 
         if (!empty($parsedUrl['user']) && !empty($parsedUrl['pass'])) {
+            // credentials embedded into the server URL always win
             $this->user     = rawurldecode($parsedUrl['user']);
             $this->password = rawurldecode($parsedUrl['pass']);
 
             $url = str_replace(rawurlencode($this->user) . ':' . rawurlencode($this->password) . '@', '', $url);
         } else {
-            $this->user     = $this->rc->get_user_name();
-            $this->password = $this->rc->get_user_password();
+            $credentials = self::dav_credentials();
+
+            $this->user     = strlen((string) $user) ? $user : $credentials['user'];
+            $this->password = strlen((string) $password) ? $password : $credentials['password'];
         }
 
         $this->url = $url;
         $this->path = $parsedUrl['path'] ?? '';
+    }
+
+    /**
+     * Resolve the credentials to authenticate with on the DAV server.
+     *
+     * The password is looked up in the following order:
+     *   1. the user-defined password from Settings > Calendar, stored encrypted
+     *      with the 'des_key' master key,
+     *   2. the service-wide password from the plugin configuration
+     *      ('calendar_caldav_pass'),
+     *   3. the current session (IMAP) password.
+     *
+     * @return array Hash array with 'user' and 'password' entries
+     */
+    public static function dav_credentials()
+    {
+        $rc   = rcube::get_instance();
+        $user = $rc->config->get('calendar_caldav_user');
+
+        // an optional service-wide username template, defaults to the webmail user
+        $user = strlen((string) $user) ? self::parse_user($user) : $rc->get_user_name();
+
+        // 1. user-defined password from the preferences
+        $password = self::user_password();
+
+        // 2. service-wide password from the configuration
+        if ($password === null) {
+            $config_pass = $rc->config->get('calendar_caldav_pass');
+
+            if (strlen((string) $config_pass)) {
+                $password = $config_pass;
+            }
+        }
+
+        // 3. fall back to the password we logged in with
+        if ($password === null) {
+            $password = $rc->get_user_password();
+        }
+
+        return ['user' => $user, 'password' => $password];
+    }
+
+    /**
+     * Get the user-defined DAV password in clear text
+     *
+     * @return string|null Decrypted password, null when not set or not decryptable
+     */
+    public static function user_password()
+    {
+        static $cache = [];
+
+        $rc    = rcube::get_instance();
+        $value = $rc->config->get(self::PASSWORD_PREF);
+
+        if (!strlen((string) $value)) {
+            return null;
+        }
+
+        // decrypt (and warn about a failure) only once per request
+        if (array_key_exists($value, $cache)) {
+            return $cache[$value];
+        }
+
+        $password = $rc->decrypt($value);
+
+        // A wrong/changed des_key, or a plain text value set by mistake in the
+        // configuration. Ignore it and let the caller fall back to another password.
+        if (!strlen((string) $password)) {
+            rcube::raise_error([
+                    'code' => 600,
+                    'file' => __FILE__,
+                    'line' => __LINE__,
+                    'message' => "Failed to decrypt the user's DAV password. Check the 'des_key' setting.",
+                ], true, false);
+
+            $password = null;
+        }
+
+        return $cache[$value] = $password;
+    }
+
+    /**
+     * Expand username placeholders (%u, %l, %d) in a configured username
+     */
+    protected static function parse_user($str)
+    {
+        $username = rcube::get_instance()->get_user_name();
+
+        [$local, $domain] = rcube_utils::explode('@', $username);
+
+        return str_replace(['%u', '%l', '%d'], [$username, $local, (string) $domain], $str);
     }
 
     /**
@@ -85,6 +192,7 @@ class kolab_dav_client
         ];
 
         $this->responseHeaders = [];
+        $this->lastStatus = 0;
 
         $path = $this->normalize_location($path);
 
@@ -110,7 +218,7 @@ class kolab_dav_client
             $response = $request->send();
 
             $body = $response->getBody();
-            $code = $response->getStatus();
+            $code = $this->lastStatus = $response->getStatus();
 
             if ($debug) {
                 rcube::write_log('dav', "S: [{$code}]\n" . $this->debugBody($body, $response->getHeader()));
