@@ -45,6 +45,9 @@ class kolab_dav_client
 
     public $url;
 
+    /** @var int HTTP status of the last response, 0 when the request did not complete */
+    public $lastStatus = 0;
+
     protected $user;
     protected $password;
     protected $path;
@@ -189,6 +192,7 @@ class kolab_dav_client
         ];
 
         $this->responseHeaders = [];
+        $this->lastStatus = 0;
 
         $path = $this->normalize_location($path);
 
@@ -214,7 +218,7 @@ class kolab_dav_client
             $response = $request->send();
 
             $body = $response->getBody();
-            $code = $response->getStatus();
+            $code = $this->lastStatus = $response->getStatus();
 
             if ($debug) {
                 rcube::write_log('dav', "S: [{$code}]\n" . $this->debugBody($body, $response->getHeader()));
