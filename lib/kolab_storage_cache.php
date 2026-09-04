@@ -1455,7 +1455,7 @@ class kolab_storage_cache
     {
         if (is_object($datetime)) {
             $dt = clone $datetime;
-            $dt->setTimeZone($this->server_timezone);
+            $dt = $dt->setTimeZone($this->server_timezone);
             return $dt->format(self::DB_DATE_FORMAT);
         } elseif ($datetime) {
             return date(self::DB_DATE_FORMAT, (int) $datetime);
