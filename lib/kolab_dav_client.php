@@ -73,8 +73,16 @@ class kolab_dav_client
 
     /**
      * Execute HTTP request to a DAV server
+     *
+     * @param string $path    Request location
+     * @param string $method  HTTP method
+     * @param string $body    Request body
+     * @param array  $headers Additional headers
+     * @param bool   $quiet   Do not log errors (for requests a server may not support)
+     *
+     * @return false|DOMDocument Response document, False on error
      */
-    protected function request($path, $method, $body = '', $headers = [])
+    protected function request($path, $method, $body = '', $headers = [], $quiet = false)
     {
         $rcube = rcube::get_instance();
         $debug = (bool) $rcube->config->get('dav_debug');
@@ -124,7 +132,9 @@ class kolab_dav_client
 
             return $this->parseXML($body);
         } catch (Exception $e) {
-            rcube::raise_error($e, true, false);
+            if (!$quiet) {
+                rcube::raise_error($e, true, false);
+            }
             return false;
         }
     }
@@ -671,6 +681,15 @@ class kolab_dav_client
      */
     public function getIndex($location, $component = 'VEVENT')
     {
+        // Prefer sync-collection, calendar-query can be very slow on big folders
+        if ($component != 'VCARD') {
+            $objects = $this->getSyncIndex($location, $component);
+
+            if (is_array($objects)) {
+                return $objects;
+            }
+        }
+
         $queries = [
             'VEVENT' => 'calendar-query',
             'VTODO' => 'calendar-query',
@@ -708,6 +727,61 @@ class kolab_dav_client
 
         foreach ($response->getElementsByTagName('response') as $element) {
             $objects[] = $this->getObjectPropertiesFromResponse($element);
+        }
+
+        return $objects;
+    }
+
+    /**
+     * Fetch DAV objects metadata (ETag, href) from a calendar folder using
+     * an initial sync-collection request (RFC 6578).
+     *
+     * With sabre/dav based servers (e.g. Baïkal) a calendar-query needs separate
+     * database queries for every object, while sync-collection reads all in one go.
+     *
+     * There's no component filter in sync-collection, so we depend on the component
+     * parameter (RFC 5545, section 8.1) in the content type.
+     *
+     * @param string $location  Folder location
+     * @param string $component Object type (VEVENT, VTODO)
+     *
+     * @return null|array Objects metadata, Null if the server does not support the request
+     *                    or the response is not complete
+     */
+    protected function getSyncIndex($location, $component)
+    {
+        $body = '<?xml version="1.0" encoding="utf-8"?>'
+            . '<d:sync-collection xmlns:d="DAV:">'
+                . '<d:sync-token />'
+                . '<d:sync-level>1</d:sync-level>'
+                . '<d:prop>'
+                    . '<d:getetag />'
+                    . '<d:getcontenttype />'
+                . '</d:prop>'
+            . '</d:sync-collection>';
+
+        $response = $this->request($location, 'REPORT', $body, ['Depth' => 0], true);
+
+        if (empty($response) || !$response->getElementsByTagName('sync-token')->length) {
+            return null;
+        }
+
+        $objects = [];
+
+        foreach ($response->getElementsByTagName('response') as $element) {
+            $object = $this->getObjectPropertiesFromResponse($element);
+            $type   = $element->getElementsByTagName('getcontenttype')->item(0);
+
+            // Unknown component or a truncated result (507 status for the folder itself)
+            if (empty($object['etag']) || !$type
+                || !preg_match('/;\s*component="?([a-z]+)/i', $type->nodeValue, $matches)
+            ) {
+                return null;
+            }
+
+            if (strtoupper($matches[1]) === $component) {
+                $objects[] = $object;
+            }
         }
 
         return $objects;
