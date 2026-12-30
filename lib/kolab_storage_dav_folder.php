@@ -149,6 +149,14 @@ class kolab_storage_dav_folder extends kolab_storage_folder
     {
         // TODO: Support for global shared folders?
 
+        // Some servers (e.g. sabre/dav based) report the sharee as the owner of a folder shared
+        // by another user, so check the access level of the share first
+        if (!empty($this->attributes['share-access'])
+            && in_array($this->attributes['share-access'], [kolab_dav_client::SHARING_READ, kolab_dav_client::SHARING_READ_WRITE])
+        ) {
+            return 'other';
+        }
+
         $owner = $this->get_owner();
         $user = rcube::get_instance()->get_user_name();
 
@@ -168,7 +176,8 @@ class kolab_storage_dav_folder extends kolab_storage_folder
     {
         $name = $this->attributes['name'];
 
-        if ($this->get_namespace() == 'other') {
+        // Do not prefix the name with the current user (see get_namespace())
+        if ($this->get_namespace() == 'other' && $this->get_owner() != rcube::get_instance()->get_user_name()) {
             $name = $this->get_owner() . ': ' . $name;
         }
 
